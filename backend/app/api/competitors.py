@@ -1,4 +1,12 @@
-from fastapi import APIRouter, Query
+from fastapi import APIRouter, Depends, Query
+from sqlalchemy.orm import Session
+
+from app.db.database import get_db
+from app.models.competitor import CompetitorPriceLog
+from app.services.competitor_monitoring import (
+    generate_pricing_comparison_report,
+    sync_live_market_to_db,
+)
 
 router = APIRouter(
     prefix="/api/v1/competitors",
@@ -11,208 +19,58 @@ def comparison_report(
     product_name: str = Query("Apple iPhone Charger"),
     our_price: float = Query(19.99),
     cost_price: float = Query(13.99),
+    force_refresh: bool = Query(False),
+    db: Session = Depends(get_db),
 ):
     """
-    Demo competitor comparison.
+    Real-time competitor price comparison.
 
-    This version intentionally uses dummy competitor data.
-    No SerpApi, scraping, or external marketplace API is used.
+    Fetches live market prices via SerpApi Google Shopping (cached 15 min),
+    with fallback to parallel DuckDuckGo scraping and market estimates.
+    Uses real persisted SQLite history for trend charts when available.
     """
+    safe_price = max(float(our_price), 0.01)
+    safe_cost = max(float(cost_price), 0.0)
 
-    # ---------------------------------------------------------
-    # DUMMY COMPETITOR PRICES
-    # ---------------------------------------------------------
-
-    amazon_price = round(our_price * 0.96, 2)
-    walmart_price = round(our_price * 0.98, 2)
-    flipkart_price = round(our_price * 1.04, 2)
-    bestbuy_price = round(our_price * 1.06, 2)
-
-    prices = [
-        amazon_price,
-        walmart_price,
-        flipkart_price,
-        bestbuy_price,
-    ]
-
-    lowest_competitor = min(prices)
-
-    average_competitor = round(
-        sum(prices) / len(prices),
-        2,
+    report = generate_pricing_comparison_report(
+        product_name=product_name,
+        our_price=safe_price,
+        cost_price=safe_cost,
+        force_refresh=force_refresh,
+        db=db,
     )
 
-    undercutting_count = sum(
-        price < our_price
-        for price in prices
+    sync_live_market_to_db(db, product_name, safe_price, report)
+    return report
+
+
+@router.get("/history")
+def get_competitor_history(
+    product_name: str = Query(...),
+    limit: int = Query(40, ge=1, le=200),
+    db: Session = Depends(get_db),
+):
+    """Returns persisted real-time competitor price observations for a product."""
+    logs = (
+        db.query(CompetitorPriceLog)
+        .filter(CompetitorPriceLog.product_name.ilike(f"%{product_name.strip()}%"))
+        .order_by(CompetitorPriceLog.captured_at.desc())
+        .limit(limit)
+        .all()
     )
-
-    # ---------------------------------------------------------
-    # MARKET POSITION
-    # ---------------------------------------------------------
-
-    if our_price <= lowest_competitor:
-        market_position = "Competitive (Below Market Floor)"
-    else:
-        market_position = "Competitive Value"
-
-    # ---------------------------------------------------------
-    # THREAT LEVEL
-    # ---------------------------------------------------------
-
-    threat_level = (
-        "High"
-        if undercutting_count >= 2
-        else "Medium"
-    )
-
-    # ---------------------------------------------------------
-    # BAR CHART DATA
-    # ---------------------------------------------------------
-
-    bar_data = [
+    return [
         {
-            "platform": "Our Store",
-            "price": our_price,
-        },
-        {
-            "platform": "Amazon",
-            "price": amazon_price,
-        },
-        {
-            "platform": "Walmart",
-            "price": walmart_price,
-        },
-        {
-            "platform": "Flipkart",
-            "price": flipkart_price,
-        },
-        {
-            "platform": "Best Buy",
-            "price": bestbuy_price,
-        },
+            "id": log.id,
+            "product_id": log.product_id,
+            "product_name": log.product_name,
+            "platform": log.platform_name,
+            "competitor_price": log.competitor_price,
+            "our_price": log.our_price,
+            "price_difference": log.price_difference,
+            "is_undercutting": log.is_undercutting,
+            "stock_status": log.stock_status,
+            "rating": log.seller_rating,
+            "captured_at": log.captured_at.isoformat() if log.captured_at else None,
+        }
+        for log in logs
     ]
-
-    # ---------------------------------------------------------
-    # LINE CHART DATA
-    # ---------------------------------------------------------
-
-    line_data = [
-        {
-            "date": "Day -5",
-            "OurPrice": our_price,
-            "Amazon": round(amazon_price * 1.02, 2),
-            "Walmart": round(walmart_price * 1.01, 2),
-        },
-        {
-            "date": "Day -4",
-            "OurPrice": our_price,
-            "Amazon": round(amazon_price * 1.01, 2),
-            "Walmart": round(walmart_price * 1.00, 2),
-        },
-        {
-            "date": "Day -3",
-            "OurPrice": our_price,
-            "Amazon": round(amazon_price * 1.00, 2),
-            "Walmart": round(walmart_price * 0.99, 2),
-        },
-        {
-            "date": "Day -2",
-            "OurPrice": our_price,
-            "Amazon": round(amazon_price * 0.99, 2),
-            "Walmart": round(walmart_price * 1.02, 2),
-        },
-        {
-            "date": "Day -1",
-            "OurPrice": our_price,
-            "Amazon": round(amazon_price * 0.98, 2),
-            "Walmart": round(walmart_price * 1.03, 2),
-        },
-        {
-            "date": "Today",
-            "OurPrice": our_price,
-            "Amazon": amazon_price,
-            "Walmart": walmart_price,
-        },
-    ]
-
-    # ---------------------------------------------------------
-    # COMPARISON TABLE
-    # ---------------------------------------------------------
-
-    comparison_table = [
-        {
-            "platform": "Amazon",
-            "competitor_price": amazon_price,
-            "our_price": our_price,
-            "price_difference": round(
-                amazon_price - our_price,
-                2,
-            ),
-            "is_undercutting": amazon_price < our_price,
-            "stock_status": "In Stock",
-        },
-        {
-            "platform": "Walmart",
-            "competitor_price": walmart_price,
-            "our_price": our_price,
-            "price_difference": round(
-                walmart_price - our_price,
-                2,
-            ),
-            "is_undercutting": walmart_price < our_price,
-            "stock_status": "In Stock",
-        },
-        {
-            "platform": "Flipkart",
-            "competitor_price": flipkart_price,
-            "our_price": our_price,
-            "price_difference": round(
-                flipkart_price - our_price,
-                2,
-            ),
-            "is_undercutting": flipkart_price < our_price,
-            "stock_status": "Low Stock",
-        },
-        {
-            "platform": "Best Buy",
-            "competitor_price": bestbuy_price,
-            "our_price": our_price,
-            "price_difference": round(
-                bestbuy_price - our_price,
-                2,
-            ),
-            "is_undercutting": bestbuy_price < our_price,
-            "stock_status": "In Stock",
-        },
-    ]
-
-    # ---------------------------------------------------------
-    # FINAL REPORT
-    # ---------------------------------------------------------
-
-    return {
-        "report_id": "INTEL-19784",
-
-        "product_name": product_name,
-
-        "our_price": our_price,
-
-        "cost_price": cost_price,
-
-        "market_position": market_position,
-
-        "threat_level": threat_level,
-
-        "summary": {
-            "lowest_competitor_price": lowest_competitor,
-            "average_competitor_price": average_competitor,
-            "undercutting_count": undercutting_count,
-        },
-
-        "comparison_table": comparison_table,
-
-        "bar_data": bar_data,
-
-        "line_data": line_data,
-    }

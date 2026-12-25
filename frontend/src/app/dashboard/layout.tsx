@@ -31,8 +31,27 @@ export default function DashboardLayout({
 }) {
   const pathname = usePathname();
   const router = useRouter();
+  const [userName, setUserName] = React.useState("PricePilot User");
+  const [userRole, setUserRole] = React.useState("PricingManager");
+
+  React.useEffect(() => {
+    const storedName = localStorage.getItem("user_name");
+    const storedRole = localStorage.getItem("role");
+    if (storedName) setUserName(storedName);
+    if (storedRole) setUserRole(storedRole);
+  }, []);
+
+  const initials = userName
+    .split(" ")
+    .filter(Boolean)
+    .slice(0, 2)
+    .map((part) => part[0]?.toUpperCase())
+    .join("") || "PP";
 
   const handleLogout = () => {
+    localStorage.removeItem("token");
+    localStorage.removeItem("role");
+    localStorage.removeItem("user_name");
     router.push("/login");
   };
 
@@ -83,21 +102,21 @@ export default function DashboardLayout({
         <div className="p-4 border-t border-slate-800/80 bg-[#090f1d] flex items-center justify-between">
           <div className="flex items-center gap-2.5 min-w-0">
             <div className="w-7 h-7 rounded-full bg-blue-500/20 border border-blue-500/40 text-blue-400 text-xs font-bold flex items-center justify-center flex-shrink-0">
-              SP
+              {initials}
             </div>
             <div className="overflow-hidden">
               <span className="text-xs font-bold text-white block truncate leading-tight">
-                Swaraj Patil
+                {userName}
               </span>
               <span className="text-[9px] text-slate-400 block truncate">
-                Admin
+                {userRole}
               </span>
             </div>
           </div>
           <button
             onClick={handleLogout}
             title="Log Out"
-            className="p-1.5 text-slate-400 hover:text-rose-400 hover:bg-slate-800 rounded-lg transition"
+            className="p-1.5 text-slate-400 hover:text-rose-400 hover:bg-slate-800 rounded-lg transition cursor-pointer"
           >
             <LogOut className="w-4 h-4" />
           </button>

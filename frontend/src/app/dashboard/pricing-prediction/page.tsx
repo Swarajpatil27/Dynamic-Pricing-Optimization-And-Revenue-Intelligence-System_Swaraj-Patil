@@ -14,7 +14,9 @@ import {
   Plus,
   ArrowRight,
   BookmarkCheck,
+  Globe,
 } from "lucide-react";
+import { API_BASE_URL } from "@/lib/api";
 
 interface Product {
   id: number | string;
@@ -45,6 +47,7 @@ export default function PricingPredictionPage() {
   // Prediction state
   const [prediction, setPrediction] = useState<any>(null);
   const [loading, setLoading] = useState(false);
+  const [useLiveMarket, setUseLiveMarket] = useState(true);
 
   // Apply to Catalog State
   const [applyLoading, setApplyLoading] = useState(false);
@@ -64,20 +67,46 @@ export default function PricingPredictionPage() {
 
   const fetchCatalog = async () => {
     try {
-      const res = await fetch("http://localhost:8000/api/v1/products?limit=250");
+      const res = await fetch(`${API_BASE_URL}/products?limit=250`);
       if (res.ok) {
         const data = await res.json();
         const list = Array.isArray(data) ? data : data.products || [];
         if (list.length > 0) {
           setCatalog(list);
-          // Pre-populate first item ID if matched
-          const matched = list.find((p: Product) => p.name === productName);
-          if (matched) setSelectedProductId(matched.id);
+          const urlProduct =
+            typeof window !== "undefined"
+              ? new URLSearchParams(window.location.search).get("product")
+              : null;
+          const targetName = urlProduct || productName;
+          const matched = list.find(
+            (p: Product) => p.name.toLowerCase() === targetName.toLowerCase()
+          );
+          if (matched) {
+            setSelectedProductId(matched.id);
+            const sPrice = Number(matched.selling_price ?? matched.current_price ?? 549.99);
+            const cPrice = Number(matched.cost_price ?? sPrice * 0.7);
+            const compP = Number(matched.competitor_price ?? sPrice * 1.05);
+            const st = Number(matched.stock_level ?? 50);
+
+            setProductName(matched.name);
+            setSearchQuery(matched.name);
+            setCategory(matched.category || "Electronics");
+            setCurrentPrice(sPrice);
+            setCostPrice(cPrice);
+            setCompetitorPrice(compP);
+            setStockLevel(st);
+
+            // Auto-run real-time analysis immediately on load
+            runOptimization(matched.name, matched.category || "Electronics", cPrice, sPrice, compP, st, false);
+            return;
+          }
         }
       }
     } catch (err) {
       console.error("Failed to load catalog:", err);
     }
+    // Fallback auto-run with initial product
+    runOptimization(productName, category, costPrice, currentPrice, competitorPrice, stockLevel, false);
   };
 
   useEffect(() => {
@@ -105,24 +134,25 @@ export default function PricingPredictionPage() {
     );
   }, [catalog, searchQuery]);
 
-  // Handle selection — ONLY populates fields, DOES NOT auto-calculate
+  // Handle selection — populates fields AND automatically runs real-time analysis
   const handleSelectProduct = (prod: Product) => {
     const sPrice = Number(prod.selling_price ?? prod.current_price ?? 549.99);
     const cPrice = Number(prod.cost_price ?? sPrice * 0.7);
     const compPrice = Number(prod.competitor_price ?? sPrice * 1.05);
     const stock = Number(prod.stock_level ?? 50);
+    const cat = prod.category || "Electronics";
 
     setSelectedProductId(prod.id);
     setProductName(prod.name);
     setSearchQuery(prod.name);
-    setCategory(prod.category || "Electronics");
+    setCategory(cat);
     setCurrentPrice(sPrice);
     setCostPrice(cPrice);
     setCompetitorPrice(compPrice);
     setStockLevel(stock);
     setIsDropdownOpen(false);
-    setPrediction(null); // Clears previous prediction until user clicks calculate
     setApplySuccess(false);
+    runOptimization(prod.name, cat, cPrice, sPrice, compPrice, stock, false);
   };
 
   const runOptimization = async (
@@ -131,7 +161,8 @@ export default function PricingPredictionPage() {
     cost = costPrice,
     curr = currentPrice,
     comp = competitorPrice,
-    stock = stockLevel
+    stock = stockLevel,
+    forceRefresh = false
   ) => {
     setLoading(true);
     setApplySuccess(false);
@@ -142,7 +173,7 @@ export default function PricingPredictionPage() {
     const safeStock = parseInt(stock as any) || 10;
 
     try {
-      const res = await fetch("http://localhost:8000/api/v1/pricing/predict", {
+      const res = await fetch(`${API_BASE_URL}/pricing/predict`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -152,12 +183,17 @@ export default function PricingPredictionPage() {
           current_price: safeCurr,
           competitor_price: safeComp,
           stock_level: safeStock,
+          use_live_market: useLiveMarket,
+          force_refresh_market: forceRefresh,
         }),
       });
 
       if (res.ok) {
         const data = await res.json();
         setPrediction(data);
+        if (data.competitor_price_used) {
+          setCompetitorPrice(Number(data.competitor_price_used));
+        }
         setLoading(false);
         return;
       }
@@ -171,11 +207,12 @@ export default function PricingPredictionPage() {
       product_name: name,
       optimal_price: optPrice,
       recommended_price: optPrice,
-      recommended_action: `Trained Model Recommendation: Optimal price is $${optPrice.toFixed(2)}, securing healthy demand lift while preserving margin.`,
+      data_source: "estimated",
+      recommended_action: `Fallback Recommendation: Optimal price is $${optPrice.toFixed(2)}, securing healthy demand lift while preserving margin.`,
       expected_demand_lift: "+16.8%",
       expected_demand_units: 283,
       projected_margin: profitMargin,
-      confidence_score: 94.6,
+      confidence_score: 60.0,
       factors: [
         { name: "Competitor Benchmark", impact: `Priced relative to market benchmark ($${safeComp.toFixed(2)})`, influence: "Positive" },
         { name: "Profit Margin", impact: `Secures a healthy ${profitMargin}% margin over unit cost ($${safeCost.toFixed(2)})`, influence: "Positive" },
@@ -195,7 +232,7 @@ export default function PricingPredictionPage() {
     try {
       if (selectedProductId) {
         // Update existing item in backend SQLite database
-        await fetch(`http://localhost:8000/api/v1/products/${selectedProductId}`, {
+        await fetch(`${API_BASE_URL}/products/${selectedProductId}`, {
           method: "PUT",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
@@ -210,7 +247,7 @@ export default function PricingPredictionPage() {
         });
       } else {
         // Or create new record if it wasn't bound to an ID
-        await fetch("http://localhost:8000/api/v1/products", {
+        await fetch(`${API_BASE_URL}/products`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
@@ -229,8 +266,7 @@ export default function PricingPredictionPage() {
       setApplySuccess(true);
     } catch (err) {
       console.error("Failed to update catalog:", err);
-      setCurrentPrice(optimalVal);
-      setApplySuccess(true);
+      alert("Failed to save price to catalog. Please check backend connection.");
     } finally {
       setApplyLoading(false);
     }
@@ -258,7 +294,7 @@ export default function PricingPredictionPage() {
     };
 
     try {
-      const res = await fetch("http://localhost:8000/api/v1/products", {
+      const res = await fetch(`${API_BASE_URL}/products`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(payload),
@@ -458,29 +494,72 @@ export default function PricingPredictionPage() {
             </div>
           </div>
 
-          {/* User explicitly triggers the calculation here */}
+          {/* Real-Time Market Toggle */}
+          <label className="flex items-center gap-2.5 bg-blue-50/70 border border-blue-200 rounded-xl px-3.5 py-2.5 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={useLiveMarket}
+              onChange={(e) => setUseLiveMarket(e.target.checked)}
+              className="w-4 h-4 accent-blue-600 rounded"
+            />
+            <div className="text-xs">
+              <span className="font-bold text-slate-900 flex items-center gap-1">
+                <Globe className="w-3.5 h-3.5 text-blue-600" />
+                Fetch Real-Time Market Prices (SerpApi)
+              </span>
+              <span className="text-[10px] text-slate-500 block">
+                Pulls live Google Shopping competitor prices before running the ML optimizer
+              </span>
+            </div>
+          </label>
+
+          {/* Force-refresh live market analysis */}
           <button
-            onClick={() => runOptimization()}
+            onClick={() => runOptimization(productName, category, costPrice, currentPrice, competitorPrice, stockLevel, true)}
             disabled={loading}
             className="w-full bg-blue-600 hover:bg-blue-700 text-white py-3 rounded-xl text-xs font-bold transition shadow-sm disabled:opacity-50 mt-2 flex items-center justify-center gap-2 cursor-pointer"
           >
             <RefreshCw className={`w-3.5 h-3.5 ${loading ? "animate-spin" : ""}`} />
-            {loading ? "Calculating Optimal Price..." : "Calculate Optimal Price"}
+            {loading ? "Syncing Real-Time Market & ML..." : "Refresh Live Analysis"}
           </button>
         </div>
 
         {/* Model Output & Factor Breakdown */}
         <div className="bg-white p-6 rounded-2xl border border-slate-200 shadow-sm space-y-5">
-          <h2 className="text-sm font-bold text-slate-800 pb-2 border-b border-slate-100">
-            Model Output & Recommendations
-          </h2>
+          <div className="flex justify-between items-center pb-2 border-b border-slate-100">
+            <h2 className="text-sm font-bold text-slate-800">
+              Model Output & Recommendations
+            </h2>
+            {prediction?.data_source && (
+              <span className={`text-[10px] font-bold px-2.5 py-0.5 rounded-full border ${
+                prediction.data_source === "serpapi_live"
+                  ? "bg-emerald-50 text-emerald-700 border-emerald-200"
+                  : prediction.data_source === "web_scrape"
+                  ? "bg-blue-50 text-blue-700 border-blue-200"
+                  : "bg-amber-50 text-amber-700 border-amber-200"
+              }`}>
+                {prediction.data_source === "serpapi_live"
+                  ? "LIVE: Google Shopping"
+                  : prediction.data_source === "web_scrape"
+                  ? "LIVE: Web Scrape"
+                  : "Catalog Benchmark"}
+              </span>
+            )}
+          </div>
 
           {prediction ? (
             <div className="space-y-4">
               <div className="bg-blue-50/80 p-5 rounded-2xl border border-blue-200">
-                <span className="text-[10px] font-bold text-blue-600 uppercase tracking-wider block">
-                  AI OPTIMAL PRICE POINT
-                </span>
+                <div className="flex justify-between items-start gap-2">
+                  <span className="text-[10px] font-bold text-blue-600 uppercase tracking-wider block">
+                    AI OPTIMAL PRICE POINT
+                  </span>
+                  {prediction.detected_season && (
+                    <span className="text-[10px] font-semibold text-blue-700 bg-white/80 px-2 py-0.5 rounded-md border border-blue-200">
+                      {prediction.detected_season}
+                    </span>
+                  )}
+                </div>
                 <div className="text-3xl font-extrabold text-blue-900 mt-1">
                   ${Number(prediction.optimal_price || prediction.recommended_price || 0).toFixed(2)}
                 </div>
@@ -489,7 +568,7 @@ export default function PricingPredictionPage() {
                 </p>
               </div>
 
-              <div className="grid grid-cols-2 gap-3 text-xs">
+              <div className="grid grid-cols-3 gap-3 text-xs">
                 <div className="bg-slate-50 p-4 rounded-xl border border-slate-100">
                   <span className="text-[10px] text-slate-400 uppercase font-bold block">EXPECTED DEMAND</span>
                   <span className="text-base font-extrabold text-emerald-600 mt-0.5 block">
@@ -502,7 +581,36 @@ export default function PricingPredictionPage() {
                     {prediction.projected_margin}%
                   </span>
                 </div>
+                <div className="bg-slate-50 p-4 rounded-xl border border-slate-100">
+                  <span className="text-[10px] text-slate-400 uppercase font-bold block">CONFIDENCE</span>
+                  <span className="text-base font-extrabold text-blue-600 mt-0.5 block">
+                    {prediction.confidence_score ?? 90}%
+                  </span>
+                </div>
               </div>
+
+              {prediction.live_market?.sample_platforms?.length > 0 && (
+                <div className="bg-emerald-50/60 border border-emerald-200 rounded-xl p-3.5">
+                  <div className="flex justify-between items-center mb-2">
+                    <span className="text-[10px] font-bold text-emerald-800 uppercase tracking-wider">
+                      Live Competitor Quotes Used
+                    </span>
+                    <span className="text-[10px] text-emerald-700 font-medium">
+                      Median: ${Number(prediction.live_market.median_price).toFixed(2)}
+                    </span>
+                  </div>
+                  <div className="flex flex-wrap gap-2">
+                    {prediction.live_market.sample_platforms.map((mp: any, idx: number) => (
+                      <span
+                        key={idx}
+                        className="text-[11px] font-semibold bg-white text-slate-800 px-2.5 py-1 rounded-lg border border-emerald-200"
+                      >
+                        {mp.platform}: <strong>${Number(mp.price).toFixed(2)}</strong>
+                      </span>
+                    ))}
+                  </div>
+                </div>
+              )}
 
               {/* NEW FEATURE: ADD / APPLY TO PRODUCT CATALOG */}
               <div className="bg-slate-50 p-4 rounded-2xl border border-slate-200 flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3">

@@ -1,10 +1,16 @@
-import os
 from datetime import datetime
 from typing import List, Optional
-import joblib
 import numpy as np
-from fastapi import APIRouter
+from fastapi import APIRouter, Depends
 from pydantic import BaseModel
+from sqlalchemy.orm import Session
+
+from app.db.database import get_db
+from app.ml.model_loader import get_demand_model
+from app.services.competitor_monitoring import (
+    generate_pricing_comparison_report,
+    sync_live_market_to_db,
+)
 
 router = APIRouter(prefix="/api/v1/forecast", tags=["Demand Forecasting"])
 
@@ -18,17 +24,8 @@ CATEGORY_MAP = {
     "Home & Kitchen": 5,
 }
 
-# Model Loading
-MODEL_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-MODEL_PATH = os.path.join(MODEL_DIR, "ml", "saved_models", "demand_model.joblib")
-
-model = None
-if os.path.exists(MODEL_PATH):
-    try:
-        model = joblib.load(MODEL_PATH)
-        print(f"Loaded trained Demand Model successfully from {MODEL_PATH}")
-    except Exception as e:
-        print(f"Failed to load Demand Model: {e}")
+# Warm shared model loader
+model = get_demand_model()
 
 
 class ForecastRequest(BaseModel):
@@ -37,8 +34,9 @@ class ForecastRequest(BaseModel):
     horizon_days: int = 7
     selling_price: float
     competitor_price: float
-    seasonal_multiplier: float = 1.0
+    seasonal_multiplier: float = 0.0
     has_active_promotion: bool = False
+    use_live_market: bool = True
 
 
 class TrajectoryPoint(BaseModel):
@@ -57,13 +55,18 @@ class ForecastResponse(BaseModel):
     confidence_score: float
     projected_revenue: float
     detected_season: str
+    competitor_price_used: float
+    data_source: str
     mae: float
     rmse: float
     trajectory: List[TrajectoryPoint]
 
 
 @router.post("/predict", response_model=ForecastResponse)
-def generate_demand_forecast(req: ForecastRequest):
+def generate_demand_forecast(
+    req: ForecastRequest,
+    db: Session = Depends(get_db),
+):
     # 1. Automatic Seasonality Detection
     current_month = datetime.now().month
     if current_month in [11, 12]:
@@ -85,6 +88,25 @@ def generate_demand_forecast(req: ForecastRequest):
     effective_season = req.seasonal_multiplier if req.seasonal_multiplier > 0 else auto_season_mult
     cat_idx = CATEGORY_MAP.get(req.category, 0)
     comp_price = max(req.competitor_price, 1.0)
+    data_source = "catalog_benchmark"
+
+    if req.use_live_market:
+        try:
+            report = generate_pricing_comparison_report(
+                product_name=req.product_name,
+                our_price=max(req.selling_price, 0.01),
+                cost_price=0.0,
+                force_refresh=False,
+                db=db,
+            )
+            sync_live_market_to_db(db, req.product_name, max(req.selling_price, 0.01), report)
+            median_p = (report.get("summary") or {}).get("median_competitor_price")
+            if median_p and float(median_p) > 0:
+                comp_price = float(median_p)
+                data_source = report.get("data_source", "estimated")
+        except Exception as e:
+            print(f"Warning: Live market fetch failed in forecast: {e}")
+
     price_ratio = req.selling_price / comp_price
     promo_int = 1 if req.has_active_promotion else 0
 
@@ -123,15 +145,16 @@ def generate_demand_forecast(req: ForecastRequest):
     else:
         trend = "Stable Demand"
 
-    # 4. Day-by-Day Forecast Trajectory
+    # 4. Scaled Forecast Trajectory across the full horizon
     trajectory = []
-    steps = min(req.horizon_days, 14)
+    steps = min(max(req.horizon_days, 1), 14)
     for i in range(1, steps + 1):
-        day_factor = 1.12 if i % 7 in [5, 6] else 0.95
+        horizon_day = max(1, int(round((i * req.horizon_days) / steps)))
+        day_factor = 1.12 if horizon_day % 7 in (5, 6) else 0.95
         expected = max(1, int(round(daily_rate * day_factor)))
         trajectory.append(
             TrajectoryPoint(
-                label=f"Day {i}",
+                label=f"Day {horizon_day}",
                 expected_units=expected,
                 confidence_upper=int(round(expected * 1.08)) + 2,
                 confidence_lower=max(1, int(round(expected * 0.92)) - 2),
@@ -147,6 +170,8 @@ def generate_demand_forecast(req: ForecastRequest):
         confidence_score=94.2 if req.horizon_days <= 30 else (89.1 if req.horizon_days <= 90 else 83.5),
         projected_revenue=projected_revenue,
         detected_season=season_name,
+        competitor_price_used=round(comp_price, 2),
+        data_source=data_source,
         mae=3.34,
         rmse=4.17,
         trajectory=trajectory,

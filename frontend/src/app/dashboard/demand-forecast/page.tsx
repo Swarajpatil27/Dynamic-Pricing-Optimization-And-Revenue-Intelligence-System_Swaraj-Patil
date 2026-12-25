@@ -10,6 +10,7 @@ import {
   ResponsiveContainer,
   CartesianGrid,
 } from 'recharts';
+import { API_BASE_URL } from '@/lib/api';
 
 interface Product {
   id: number | string;
@@ -37,18 +38,21 @@ interface ForecastResult {
   demand_classification: string;
   confidence_score: number;
   projected_revenue: number;
+  detected_season?: string;
+  competitor_price_used?: number;
+  data_source?: string;
   mae: number;
   rmse: number;
   trajectory: TrajectoryPoint[];
 }
 
 export default function DemandForecastPage() {
-  const [productName, setProductName] = useState('Apple iPhone 15 Pro (128GB)');
+  const [productName, setProductName] = useState('Apple iPhone Charger');
   const [category, setCategory] = useState('Electronics');
-  const [sellingPrice, setSellingPrice] = useState('999.00');
-  const [competitorPrice, setCompetitorPrice] = useState('1029.00');
-  const [horizonDays, setHorizonDays] = useState(7);
-  const [seasonalMultiplier, setSeasonalMultiplier] = useState(1.0);
+  const [sellingPrice, setSellingPrice] = useState('19.99');
+  const [competitorPrice, setCompetitorPrice] = useState('20.39');
+  const [horizonDays, setHorizonDays] = useState(30);
+  const [seasonalMultiplier, setSeasonalMultiplier] = useState(0);
   const [hasPromo, setHasPromo] = useState(false);
 
   // Search state
@@ -93,7 +97,7 @@ export default function DemandForecastPage() {
     const timer = setTimeout(async () => {
       try {
         const query = encodeURIComponent(productName.trim());
-        const res = await fetch(`http://localhost:8000/api/v1/products?q=${query}`);
+        const res = await fetch(`${API_BASE_URL}/products?q=${query}`);
         if (res.ok) {
           const data = await res.json();
           const list: Product[] = Array.isArray(data) ? data : data.products || [];
@@ -115,31 +119,44 @@ export default function DemandForecastPage() {
     const priceVal = prod.selling_price ?? prod.current_price ?? 99.99;
     const compVal = prod.competitor_price ?? priceVal * 1.03;
 
+    const nextCat = prod.category || 'Electronics';
+    const nextPrice = Number(priceVal).toFixed(2);
+    const nextComp = Number(compVal).toFixed(2);
+
     setProductName(prod.name);
-    setCategory(prod.category || 'Electronics');
-    setSellingPrice(Number(priceVal).toFixed(2));
-    setCompetitorPrice(Number(compVal).toFixed(2));
+    setCategory(nextCat);
+    setSellingPrice(nextPrice);
+    setCompetitorPrice(nextComp);
     setShowDropdown(false);
     setSearchResults([]);
+    runForecast(prod.name, nextCat, nextPrice, nextComp);
   };
 
-  const runForecast = async () => {
+  const runForecast = async (
+    nameOverride?: string,
+    catOverride?: string,
+    priceOverride?: string,
+    compOverride?: string
+  ) => {
     setLoading(true);
-    const parsedPrice = parseFloat(sellingPrice) || 999.00;
-    const parsedCompPrice = parseFloat(competitorPrice) || parsedPrice * 1.03;
+    const activeName = nameOverride ?? productName;
+    const activeCat = catOverride ?? category;
+    const parsedPrice = parseFloat(priceOverride ?? sellingPrice) || 999.00;
+    const parsedCompPrice = parseFloat(compOverride ?? competitorPrice) || parsedPrice * 1.03;
 
     try {
       const payload = {
-        product_name: productName,
-        category,
+        product_name: activeName,
+        category: activeCat,
         horizon_days: Number(horizonDays),
         selling_price: parsedPrice,
         competitor_price: parsedCompPrice,
         seasonal_multiplier: Number(seasonalMultiplier),
         has_active_promotion: hasPromo,
+        use_live_market: true,
       };
 
-      const res = await fetch('http://localhost:8000/api/v1/forecast/predict', {
+      const res = await fetch(`${API_BASE_URL}/forecast/predict`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload),
@@ -148,6 +165,9 @@ export default function DemandForecastPage() {
       if (res.ok) {
         const data = await res.json();
         setForecast(data);
+        if (data.competitor_price_used) {
+          setCompetitorPrice(Number(data.competitor_price_used).toFixed(2));
+        }
         setLoading(false);
         return;
       }
@@ -192,10 +212,32 @@ export default function DemandForecastPage() {
   return (
     <div className="max-w-7xl mx-auto space-y-6 p-6">
       {/* Header */}
-      <div className="border-b border-slate-200 pb-4">
+      <div className="border-b border-slate-200 pb-4 flex flex-col sm:flex-row justify-between items-start sm:items-center gap-2">
         <h1 className="text-2xl font-bold text-slate-900">
           Predictive Multi-Horizon Demand Intelligence
         </h1>
+        {forecast?.data_source && (
+          <div className="flex items-center gap-2">
+            <span className={`text-[10px] font-bold px-2.5 py-0.5 rounded-full border ${
+              forecast.data_source === 'serpapi_live'
+                ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                : forecast.data_source === 'web_scrape'
+                ? 'bg-blue-50 text-blue-700 border-blue-200'
+                : 'bg-amber-50 text-amber-700 border-amber-200'
+            }`}>
+              {forecast.data_source === 'serpapi_live'
+                ? 'LIVE: Google Shopping Benchmark'
+                : forecast.data_source === 'web_scrape'
+                ? 'LIVE: Web Scrape Benchmark'
+                : 'Catalog Benchmark'}
+            </span>
+            {forecast.competitor_price_used && (
+              <span className="text-xs text-slate-500 font-medium">
+                Market: ${Number(forecast.competitor_price_used).toFixed(2)}
+              </span>
+            )}
+          </div>
+        )}
       </div>
 
       {/* Forecasting Parameter Controls */}
@@ -307,6 +349,7 @@ export default function DemandForecastPage() {
               onChange={(e) => setSeasonalMultiplier(parseFloat(e.target.value))}
               className="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm text-slate-900 bg-white focus:outline-none focus:ring-2 focus:ring-blue-500"
             >
+              <option value={0}>Auto-Detect Current Season</option>
               <option value={0.8}>Off-Peak Season (0.8x)</option>
               <option value={1.0}>Standard Market (1.0x)</option>
               <option value={1.25}>Peak Demand Season (1.25x)</option>
@@ -329,13 +372,20 @@ export default function DemandForecastPage() {
             </span>
           </label>
 
-          <button
-            onClick={runForecast}
-            disabled={loading}
-            className="bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold px-4 py-2 rounded-lg transition-colors shadow-sm self-end sm:self-auto"
-          >
-            {loading ? 'Re-calculating...' : 'Update Demand Model'}
-          </button>
+          <div className="flex items-center gap-3 self-end sm:self-auto">
+            {forecast?.detected_season && (
+              <span className="text-[11px] font-semibold bg-blue-50 text-blue-700 border border-blue-200 px-2.5 py-1 rounded-md">
+                {forecast.detected_season}
+              </span>
+            )}
+            <button
+              onClick={() => runForecast()}
+              disabled={loading}
+              className="bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold px-4 py-2 rounded-lg transition-colors shadow-sm cursor-pointer"
+            >
+              {loading ? 'Re-calculating...' : 'Update Demand Model'}
+            </button>
+          </div>
         </div>
       </div>
 

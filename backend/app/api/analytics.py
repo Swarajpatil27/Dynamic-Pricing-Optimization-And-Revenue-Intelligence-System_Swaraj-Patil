@@ -19,6 +19,13 @@ def get_analytics_summary(db: Session = Depends(get_db)):
     
     base_revenue = round(sum(p.current_price * p.stock_level for p in products), 2) if products else 25000.0
 
+    total_cost = round(sum(p.cost_price * p.stock_level for p in products), 2) if products else 0.0
+    avg_margin = (
+        round(((base_revenue - total_cost) / base_revenue) * 100, 1)
+        if base_revenue > 0
+        else 0.0
+    )
+
     # Real-time date series leading up to today
     today = datetime.now()
     chart_data = []
@@ -36,6 +43,8 @@ def get_analytics_summary(db: Session = Depends(get_db)):
 
     return {
         "total_revenue": base_revenue,
+        "total_cost": total_cost,
+        "avg_profit_margin": avg_margin,
         "total_products": total_products,
         "total_stock": total_stock,
         "average_price": avg_price,

@@ -6,7 +6,9 @@ import {
   RefreshCw,
   Search,
   X,
-  Database,
+  CheckCircle2,
+  BookmarkCheck,
+  Globe,
 } from "lucide-react";
 import {
   LineChart,
@@ -18,6 +20,7 @@ import {
   Legend,
   ResponsiveContainer,
 } from "recharts";
+import { API_BASE_URL } from "@/lib/api";
 
 interface Product {
   id: number | string;
@@ -26,19 +29,22 @@ interface Product {
   selling_price?: number;
   current_price?: number;
   cost_price?: number;
+  competitor_price?: number;
   stock_level?: number;
-  stock?: number;
 }
 
 export default function RevenueOptimizationPage() {
+  const [selectedProductId, setSelectedProductId] = useState<number | string | null>(null);
   const [productName, setProductName] = useState("");
+  const [category, setCategory] = useState("Electronics");
   const [sellingPrice, setSellingPrice] = useState<number>(0);
   const [costPrice, setCostPrice] = useState<number>(0);
-  const [priceDelta, setPriceDelta] = useState<number>(5);
+  const [priceDelta, setPriceDelta] = useState<number>(0);
   const [strategyMode, setStrategyMode] = useState<string>("balanced");
   const [loading, setLoading] = useState<boolean>(false);
+  const [applyLoading, setApplyLoading] = useState<boolean>(false);
+  const [applySuccess, setApplySuccess] = useState<boolean>(false);
 
-  // Search state — dynamic directly from SQLite DB
   const [catalog, setCatalog] = useState<Product[]>([]);
   const [searchQuery, setSearchQuery] = useState("");
   const [isDropdownOpen, setIsDropdownOpen] = useState(false);
@@ -46,30 +52,31 @@ export default function RevenueOptimizationPage() {
 
   const [simData, setSimData] = useState<any>(null);
 
-  // Fetch all products directly from SQLite database (requesting limit=200 to load all 100)
   const fetchDbProducts = async () => {
     try {
-      const res = await fetch("http://localhost:8000/api/v1/products?limit=200");
+      const res = await fetch(`${API_BASE_URL}/products?limit=250`);
       if (res.ok) {
         const data = await res.json();
-        // Handle either array response or { products: [...] }
         const productList: Product[] = Array.isArray(data)
           ? data
           : data.products || [];
 
         if (productList.length > 0) {
           setCatalog(productList);
-          // Auto-select the first product from your database if none selected
           if (!productName) {
-            const first = productList[0];
+            const first =
+              productList.find((p) => p.name.toLowerCase().includes("iphone")) ||
+              productList[0];
             const sPrice = Number(first.selling_price ?? first.current_price ?? 0);
             const cPrice = Number(first.cost_price ?? sPrice * 0.7);
 
+            setSelectedProductId(first.id);
             setProductName(first.name);
+            setCategory(first.category || "Electronics");
             setSearchQuery(first.name);
             setSellingPrice(sPrice);
             setCostPrice(cPrice);
-            runSimulation(first.name, sPrice, cPrice, 5, "balanced");
+            runSimulation(first.name, sPrice, cPrice, 0, "balanced", false);
           }
         }
       }
@@ -82,7 +89,6 @@ export default function RevenueOptimizationPage() {
     fetchDbProducts();
   }, []);
 
-  // Real-time search across ALL 100 products by name or category
   const filteredCatalog = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     if (!q) return catalog;
@@ -107,12 +113,16 @@ export default function RevenueOptimizationPage() {
     const sPrice = Number(prod.selling_price ?? prod.current_price ?? 0);
     const cPrice = Number(prod.cost_price ?? sPrice * 0.7);
 
+    setSelectedProductId(prod.id);
     setProductName(prod.name);
+    setCategory(prod.category || "Electronics");
     setSearchQuery(prod.name);
     setSellingPrice(sPrice);
     setCostPrice(cPrice);
+    setPriceDelta(0);
+    setApplySuccess(false);
     setIsDropdownOpen(false);
-    runSimulation(prod.name, sPrice, cPrice, priceDelta, strategyMode);
+    runSimulation(prod.name, sPrice, cPrice, 0, strategyMode, false);
   };
 
   const runSimulation = async (
@@ -120,7 +130,8 @@ export default function RevenueOptimizationPage() {
     sPrice = sellingPrice,
     cPrice = costPrice,
     delta = priceDelta,
-    mode = strategyMode
+    mode = strategyMode,
+    forceRefresh = false
   ) => {
     if (!name || sPrice <= 0) return;
     setLoading(true);
@@ -131,87 +142,60 @@ export default function RevenueOptimizationPage() {
         cost_price: cPrice.toString(),
         price_adjustment_pct: delta.toString(),
         strategy: mode,
+        use_live_market: "true",
+        force_refresh: forceRefresh ? "true" : "false",
       });
       const res = await fetch(
-        `http://localhost:8000/api/v1/revenue-optimization/simulate?${q.toString()}`
+        `${API_BASE_URL}/revenue-optimization/simulate?${q.toString()}`
       );
       if (res.ok) {
         const json = await res.json();
         setSimData(json);
-        setLoading(false);
-        return;
       }
     } catch (err) {
-      console.error(err);
+      console.error("Real-time revenue optimization error:", err);
+    } finally {
+      setLoading(false);
     }
-
-    // Dynamic mathematical simulation if backend simulator route is pending
-    const simPrice = Number((sPrice * (1 + delta / 100)).toFixed(2));
-    const unitMargin = Number((simPrice - cPrice).toFixed(2));
-    const marginPct = Number(((unitMargin / simPrice) * 100).toFixed(1));
-    const baseUnits = 45;
-    const simUnits = Math.max(5, Math.round(baseUnits * (1 - (delta / 100) * 1.35)));
-    const simRev = Number((simUnits * simPrice * 30).toFixed(2));
-    const simProf = Math.round(simUnits * unitMargin * 30);
-    const baseRev = baseUnits * sPrice * 30;
-    const baseProf = baseUnits * (sPrice - cPrice) * 30;
-
-    const curve = [-20, -15, -10, -5, 0, 5, 10, 15, 20, 25].map((step) => {
-      const p = sPrice * (1 + step / 100);
-      const u = Math.max(5, Math.round(baseUnits * (1 - (step / 100) * 1.35)));
-      return {
-        adjustment: `${step >= 0 ? "+" : ""}${step}%`,
-        projected_revenue: Math.round(u * p * 30),
-        projected_profit: Math.round(u * (p - cPrice) * 30),
-      };
-    });
-
-    const strategies = [
-      {
-        name: "Market Penetration",
-        suggested_price: Number((sPrice * 0.93).toFixed(2)),
-        expected_volume_change: "+22%",
-        margin_pct: Number((((sPrice * 0.93 - cPrice) / (sPrice * 0.93)) * 100).toFixed(1)),
-        objective: "Max Volume & Market Share",
-      },
-      {
-        name: "Profit Maximization (AI Recommended)",
-        suggested_price: Number((sPrice * 1.05).toFixed(2)),
-        expected_volume_change: "+5%",
-        margin_pct: Number((((sPrice * 1.05 - cPrice) / (sPrice * 1.05)) * 100).toFixed(1)),
-        objective: "Optimal Revenue & Net Margin",
-      },
-      {
-        name: "Premium Skimming",
-        suggested_price: Number((sPrice * 1.15).toFixed(2)),
-        expected_volume_change: "-18%",
-        margin_pct: Number((((sPrice * 1.15 - cPrice) / (sPrice * 1.15)) * 100).toFixed(1)),
-        objective: "High Margin per Unit",
-      },
-    ];
-
-    setSimData({
-      simulation: {
-        simulated_price: simPrice,
-        unit_margin: unitMargin,
-        margin_pct: marginPct,
-        daily_volume: simUnits,
-        simulated_revenue_30d: simRev,
-        simulated_profit_30d: simProf,
-        revenue_delta: Number((simRev - baseRev).toFixed(1)),
-        profit_delta: simProf - baseProf,
-      },
-      simulation_curve: curve,
-      strategies: strategies,
-    });
-    setLoading(false);
   };
 
+  // Debounced auto-recalculation when slider or strategy changes (hits 15-min live market cache!)
   useEffect(() => {
-    if (productName) {
-      runSimulation();
-    }
+    if (!productName || sellingPrice <= 0) return;
+    const timer = setTimeout(() => {
+      runSimulation(productName, sellingPrice, costPrice, priceDelta, strategyMode, false);
+    }, 220);
+    return () => clearTimeout(timer);
   }, [priceDelta, strategyMode]);
+
+  const handleApplyOptimalPrice = async (targetPrice: number) => {
+    if (!selectedProductId || !targetPrice) return;
+    setApplyLoading(true);
+    try {
+      const res = await fetch(`${API_BASE_URL}/products/${selectedProductId}`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          selling_price: targetPrice,
+          current_price: targetPrice,
+          competitor_price: simData?.competitor_price_used,
+        }),
+      });
+      if (res.ok) {
+        setSellingPrice(targetPrice);
+        setPriceDelta(0);
+        setApplySuccess(true);
+        await fetchDbProducts();
+        runSimulation(productName, targetPrice, costPrice, 0, strategyMode, false);
+      }
+    } catch (err) {
+      console.error("Failed to apply optimal price:", err);
+    } finally {
+      setApplyLoading(false);
+    }
+  };
+
+  const optimalRec = simData?.optimal_recommendation;
 
   return (
     <div className="w-full space-y-6">
@@ -219,35 +203,61 @@ export default function RevenueOptimizationPage() {
       <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
         <div>
           <h1 className="text-2xl font-bold tracking-tight text-slate-900 mt-0.5">
-            Revenue Optimization & Margin Simulator
+            Real-Time Revenue Optimization & Margin Intelligence
           </h1>
+          <div className="flex items-center gap-2 mt-1.5 flex-wrap">
+            {simData?.data_source && (
+              <span
+                className={`text-[10px] font-bold px-2.5 py-0.5 rounded-full border ${
+                  simData.data_source === "serpapi_live"
+                    ? "bg-emerald-50 text-emerald-700 border-emerald-200"
+                    : simData.data_source === "web_scrape"
+                    ? "bg-blue-50 text-blue-700 border-blue-200"
+                    : "bg-amber-50 text-amber-700 border-amber-200"
+                }`}
+              >
+                {simData.data_source === "serpapi_live"
+                  ? "LIVE: Google Shopping + ML Demand Model"
+                  : simData.data_source === "web_scrape"
+                  ? "LIVE: Web Scrape + ML Demand Model"
+                  : "Catalog Benchmark + ML Demand Model"}
+              </span>
+            )}
+            {simData?.detected_season && (
+              <span className="text-[10px] font-semibold px-2.5 py-0.5 rounded-full bg-indigo-50 text-indigo-700 border border-indigo-200">
+                {simData.detected_season}
+              </span>
+            )}
+            {simData?.competitor_price_used && (
+              <span className="text-[11px] text-slate-500 font-medium">
+                Live Market Median: <strong>${Number(simData.competitor_price_used).toFixed(2)}</strong>
+              </span>
+            )}
+          </div>
         </div>
         <button
-          onClick={() => runSimulation()}
+          onClick={() => runSimulation(productName, sellingPrice, costPrice, priceDelta, strategyMode, true)}
           disabled={loading}
-          className="flex items-center gap-1.5 bg-blue-600 hover:bg-blue-700 text-white px-4 py-2 rounded-xl text-xs font-semibold shadow-sm transition disabled:opacity-50"
+          className="flex items-center gap-1.5 bg-blue-600 hover:bg-blue-700 text-white px-4 py-2 rounded-xl text-xs font-semibold shadow-sm transition disabled:opacity-50 cursor-pointer"
         >
           <RefreshCw className={`w-3.5 h-3.5 ${loading ? "animate-spin" : ""}`} />
-          {loading ? "Simulating..." : "Run Optimization"}
+          {loading ? "Syncing Live Market..." : "Refresh Live Market"}
         </button>
       </div>
 
       {/* Control Panel */}
       <div className="bg-white p-5 rounded-2xl border border-slate-200 shadow-sm space-y-4">
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-          {/* Autocomplete Search directly querying 100 SQLite Database items */}
           <div className="relative" ref={dropdownRef}>
-            <div className="flex justify-between items-center mb-1">
-              <label className="block text-[10px] font-bold text-slate-400 uppercase tracking-wider">
-                SEARCH PRODUCTS
-              </label>
-            </div>
+            <label className="block text-[10px] font-bold text-slate-400 uppercase tracking-wider mb-1">
+              SEARCH PRODUCTS (AUTO-ANALYZES LIVE)
+            </label>
             <div className="relative">
               <Search className="w-3.5 h-3.5 absolute left-3 top-3 text-slate-400" />
               <input
                 type="text"
                 value={searchQuery}
-                placeholder={`Search across ${catalog.length || 100} products...`}
+                placeholder={`Search across ${catalog.length || 140} products...`}
                 onFocus={() => setIsDropdownOpen(true)}
                 onChange={(e) => {
                   setSearchQuery(e.target.value);
@@ -269,7 +279,6 @@ export default function RevenueOptimizationPage() {
               )}
             </div>
 
-            {/* Dropdown showing results from the 100 SQLite products */}
             {isDropdownOpen && (
               <div className="absolute top-full left-0 right-0 mt-1 bg-white border border-slate-200 rounded-xl shadow-xl max-h-60 overflow-y-auto z-50 divide-y divide-slate-100">
                 {filteredCatalog.length > 0 ? (
@@ -292,7 +301,7 @@ export default function RevenueOptimizationPage() {
                   ))
                 ) : (
                   <div className="p-3 text-center text-xs text-slate-400 font-medium">
-                    No database product matches "{searchQuery}"
+                    No database product matches &quot;{searchQuery}&quot;
                   </div>
                 )}
               </div>
@@ -301,7 +310,7 @@ export default function RevenueOptimizationPage() {
 
           <div>
             <label className="block text-[10px] font-bold text-slate-400 uppercase tracking-wider mb-1">
-              BASE PRICE ($)
+              CURRENT CATALOG PRICE ($)
             </label>
             <input
               type="number"
@@ -314,7 +323,7 @@ export default function RevenueOptimizationPage() {
 
           <div>
             <label className="block text-[10px] font-bold text-slate-400 uppercase tracking-wider mb-1">
-              UNIT COST ($COGS$)
+              UNIT COST (COGS $)
             </label>
             <input
               type="number"
@@ -334,7 +343,7 @@ export default function RevenueOptimizationPage() {
               onChange={(e) => setStrategyMode(e.target.value)}
               className="w-full px-3 py-2 text-xs border rounded-xl border-slate-200 font-semibold text-slate-900 bg-white focus:ring-2 focus:ring-blue-500 focus:outline-none"
             >
-              <option value="balanced">Balanced (Revenue & Profit)</option>
+              <option value="balanced">Balanced (Profit & Competitiveness)</option>
               <option value="aggressive_volume">Aggressive Volume Growth</option>
               <option value="premium_margin">Premium Margin Skimming</option>
             </select>
@@ -344,10 +353,10 @@ export default function RevenueOptimizationPage() {
         <div className="pt-2 border-t border-slate-100">
           <div className="flex justify-between items-center mb-1">
             <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider">
-              PRICE ELASTICITY ADJUSTMENT SLIDER
+              WHAT-IF PRICE ADJUSTMENT (REAL-TIME ML RE-SCORING)
             </span>
             <span className={`text-xs font-extrabold ${priceDelta >= 0 ? "text-emerald-600" : "text-rose-600"}`}>
-              {priceDelta > 0 ? `+${priceDelta}%` : `${priceDelta}%`} (${simData?.simulation?.simulated_price || sellingPrice})
+              {priceDelta > 0 ? `+${priceDelta}%` : `${priceDelta}%`} (${simData?.simulation?.simulated_price ?? sellingPrice})
             </span>
           </div>
           <input
@@ -362,6 +371,60 @@ export default function RevenueOptimizationPage() {
         </div>
       </div>
 
+      {/* Live AI Optimal Recommendation Banner */}
+      {optimalRec && (
+        <div className="bg-emerald-50/80 border border-emerald-200 rounded-2xl p-5 flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
+          <div className="space-y-1">
+            <span className="text-[10px] font-bold uppercase tracking-wider text-emerald-700 flex items-center gap-1">
+              <Sparkles className="w-3.5 h-3.5" />
+              Real-Time AI Optimal Price ({category} • Stock: {simData?.stock_level ?? 0})
+            </span>
+            <div className="text-lg font-extrabold text-slate-900">
+              Recommended: ${Number(optimalRec.optimal_price).toFixed(2)}{" "}
+              <span className="text-xs font-semibold text-emerald-700">
+                ({optimalRec.adjustment_pct >= 0 ? "+" : ""}{optimalRec.adjustment_pct}% vs current •{" "}
+                {optimalRec.profit_uplift_vs_current >= 0 ? "+" : ""}${Number(optimalRec.profit_uplift_vs_current).toLocaleString()} 30D Profit)
+              </span>
+            </div>
+            {simData?.live_market?.sample_platforms?.length > 0 && (
+              <div className="flex flex-wrap gap-1.5 pt-1">
+                <Globe className="w-3.5 h-3.5 text-emerald-700 mt-0.5" />
+                {simData.live_market.sample_platforms.map((mp: any, idx: number) => (
+                  <span
+                    key={idx}
+                    className="text-[10px] font-semibold bg-white border border-emerald-200 text-slate-700 px-2 py-0.5 rounded-md"
+                  >
+                    {mp.platform}: ${Number(mp.price).toFixed(2)}
+                  </span>
+                ))}
+              </div>
+            )}
+          </div>
+          <button
+            type="button"
+            onClick={() => handleApplyOptimalPrice(optimalRec.optimal_price)}
+            disabled={applyLoading || applySuccess}
+            className={`px-4 py-2.5 rounded-xl text-xs font-bold flex items-center gap-1.5 shadow-sm transition whitespace-nowrap cursor-pointer ${
+              applySuccess
+                ? "bg-emerald-200 text-emerald-900"
+                : "bg-emerald-600 hover:bg-emerald-700 text-white"
+            }`}
+          >
+            {applySuccess ? (
+              <>
+                <CheckCircle2 className="w-4 h-4" />
+                Applied to Catalog
+              </>
+            ) : (
+              <>
+                <BookmarkCheck className="w-4 h-4" />
+                {applyLoading ? "Updating..." : "Apply AI Price to Catalog"}
+              </>
+            )}
+          </button>
+        </div>
+      )}
+
       {/* KPI Cards */}
       {simData && (
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
@@ -371,7 +434,7 @@ export default function RevenueOptimizationPage() {
               ${simData.simulation.simulated_revenue_30d.toLocaleString()}
             </div>
             <span className={`text-[11px] font-semibold mt-1 block ${simData.simulation.revenue_delta >= 0 ? "text-emerald-600" : "text-rose-600"}`}>
-              {simData.simulation.revenue_delta >= 0 ? "+" : ""}${simData.simulation.revenue_delta.toLocaleString()} Delta
+              {simData.simulation.revenue_delta >= 0 ? "+" : ""}${simData.simulation.revenue_delta.toLocaleString()} vs Current
             </span>
           </div>
 
@@ -381,7 +444,7 @@ export default function RevenueOptimizationPage() {
               ${simData.simulation.simulated_profit_30d.toLocaleString()}
             </div>
             <span className={`text-[11px] font-semibold mt-1 block ${simData.simulation.profit_delta >= 0 ? "text-emerald-600" : "text-rose-600"}`}>
-              {simData.simulation.profit_delta >= 0 ? "+" : ""}${simData.simulation.profit_delta.toLocaleString()} Delta
+              {simData.simulation.profit_delta >= 0 ? "+" : ""}${simData.simulation.profit_delta.toLocaleString()} vs Current
             </span>
           </div>
 
@@ -396,11 +459,11 @@ export default function RevenueOptimizationPage() {
           </div>
 
           <div className="bg-white p-5 rounded-2xl border border-slate-200 shadow-sm">
-            <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider block">EST. DAILY VOLUME</span>
+            <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider block">ML EST. DAILY VOLUME</span>
             <div className="text-2xl font-extrabold text-slate-900 mt-1">
               {simData.simulation.daily_volume} Units/day
             </div>
-            <span className="text-[11px] text-slate-400 mt-1 block">Elasticity Adjusted</span>
+            <span className="text-[11px] text-slate-400 mt-1 block">Live Market + Season Adjusted</span>
           </div>
         </div>
       )}
@@ -410,10 +473,10 @@ export default function RevenueOptimizationPage() {
         <div className="bg-white p-6 rounded-2xl border border-slate-200 shadow-sm">
           <div className="mb-3">
             <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider block">
-              SIMULATION CURVE
+              LIVE ML ELASTICITY CURVE
             </span>
             <h3 className="text-sm font-bold text-slate-900">
-              Projected Revenue vs. Profit Trajectory
+              Projected Revenue vs. Profit Trajectory (Real-Time Benchmark: ${Number(simData.competitor_price_used).toFixed(2)})
             </h3>
           </div>
           <div className="h-64 w-full">
@@ -437,10 +500,10 @@ export default function RevenueOptimizationPage() {
         <div className="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
           <div className="px-6 py-4 border-b border-slate-200">
             <h2 className="text-xs font-bold text-slate-700 tracking-wide uppercase">
-              Pricing Strategy Recommendations
+              Real-Time AI Strategy Comparison
             </h2>
             <p className="text-[11px] text-slate-400 mt-0.5">
-              Algorithmically generated price points tailored to specific business objectives.
+              Generated directly from live SerpApi competitor pricing and the trained RandomForest demand model.
             </p>
           </div>
 
@@ -450,25 +513,34 @@ export default function RevenueOptimizationPage() {
                 <tr>
                   <th className="px-6 py-3.5">STRATEGY</th>
                   <th className="px-6 py-3.5">SUGGESTED PRICE</th>
-                  <th className="px-6 py-3.5">EXPECTED VOLUME</th>
+                  <th className="px-6 py-3.5">EST. VOLUME Δ</th>
+                  <th className="px-6 py-3.5">30D PROFIT</th>
                   <th className="px-6 py-3.5">GROSS MARGIN</th>
-                  <th className="px-6 py-3.5 text-right">PRIMARY OBJECTIVE</th>
+                  <th className="px-6 py-3.5 text-right">ACTION</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 font-medium text-slate-700">
                 {simData.strategies.map((st: any, idx: number) => (
                   <tr key={idx} className="hover:bg-slate-50/60 transition">
-                    <td className="px-6 py-3.5 font-bold text-slate-900 flex items-center gap-1.5">
-                      {st.name.includes("AI") && <Sparkles className="w-3.5 h-3.5 text-blue-600" />}
-                      {st.name}
+                    <td className="px-6 py-3.5 font-bold text-slate-900">
+                      <div className="flex items-center gap-1.5">
+                        {st.name.includes("AI") && <Sparkles className="w-3.5 h-3.5 text-blue-600" />}
+                        <span>{st.name}</span>
+                      </div>
+                      <span className="text-[10px] text-slate-400 font-normal">{st.objective}</span>
                     </td>
-                    <td className="px-6 py-3.5 font-extrabold text-slate-900">${st.suggested_price}</td>
-                    <td className="px-6 py-3.5 text-slate-600">{st.expected_volume_change}</td>
+                    <td className="px-6 py-3.5 font-extrabold text-slate-900">${Number(st.suggested_price).toFixed(2)}</td>
+                    <td className="px-6 py-3.5 text-slate-600">{st.expected_volume_change} ({st.expected_units_30d} units)</td>
+                    <td className="px-6 py-3.5 font-bold text-emerald-700">${Number(st.projected_profit_30d || 0).toLocaleString()}</td>
                     <td className="px-6 py-3.5 font-semibold text-slate-900">{st.margin_pct}%</td>
                     <td className="px-6 py-3.5 text-right">
-                      <span className="inline-block px-2.5 py-0.5 rounded text-[10px] font-semibold bg-blue-50 text-blue-700 border border-blue-100">
-                        {st.objective}
-                      </span>
+                      <button
+                        type="button"
+                        onClick={() => handleApplyOptimalPrice(st.suggested_price)}
+                        className="px-2.5 py-1 rounded-lg text-[10px] font-bold bg-blue-50 text-blue-700 border border-blue-200 hover:bg-blue-100 transition cursor-pointer"
+                      >
+                        Apply ${Number(st.suggested_price).toFixed(2)}
+                      </button>
                     </td>
                   </tr>
                 ))}

@@ -6,8 +6,8 @@ import joblib
 from sklearn.metrics import mean_absolute_error, mean_squared_error, r2_score
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
-PRICING_MODEL_PATH = os.path.join(BASE_DIR, "app", "models", "pricing_optimizer.joblib")
-DEMAND_MODEL_PATH = os.path.join(BASE_DIR, "app", "models", "demand_forecaster.joblib")
+PRICING_MODEL_PATH = os.path.join(BASE_DIR, "app", "ml", "saved_models", "pricing_optimizer.pkl")
+DEMAND_MODEL_PATH = os.path.join(BASE_DIR, "app", "ml", "saved_models", "demand_model.joblib")
 
 def validate_models():
     print("=" * 60)
@@ -19,46 +19,64 @@ def validate_models():
     if os.path.exists(DEMAND_MODEL_PATH):
         try:
             demand_pipeline = joblib.load(DEMAND_MODEL_PATH)
-            
-            # Generate representative evaluation dataset
+
+            # Generate representative evaluation dataset matching the 7-feature trained model
             np.random.seed(42)
-            n_samples = 200
-            test_prices = np.random.uniform(15.0, 500.0, n_samples)
-            test_promo = np.random.choice([0, 1], size=n_samples, p=[0.7, 0.3])
-            test_horizon = np.random.choice([7, 14, 30], size=n_samples)
-            test_lag = np.random.uniform(20.0, 150.0, n_samples)
-            
-            # Simulated ground truth demand based on standard elasticity
-            y_true = np.maximum(5, (test_lag * 1.2) - (test_prices * 0.15) + (test_promo * 25.0) + np.random.normal(0, 4, n_samples))
-            
-            # Create feature DataFrame matching the model's expected inputs
-            X_eval = pd.DataFrame({
-                "price": test_prices,
-                "promo": test_promo,
-                "horizon": test_horizon,
-                "lag_sales": test_lag
-            })
-            
-            # If the loaded object is a pipeline/regressor:
-            try:
-                y_pred = demand_pipeline.predict(X_eval)
-            except Exception:
-                # Direct feature array fallback
-                y_pred = demand_pipeline.predict(X_eval.values)
-                
+            n_samples = 300
+            category_encoded = np.random.choice([0, 1, 2, 3, 4, 5], size=n_samples)
+            horizons = np.random.choice([7, 14, 30, 90], size=n_samples)
+            selling_prices = np.random.uniform(15.0, 500.0, size=n_samples)
+            competitor_prices = selling_prices * np.random.uniform(0.85, 1.20, size=n_samples)
+            price_ratios = selling_prices / competitor_prices
+            seasonal_multipliers = np.random.choice([0.8, 1.0, 1.1, 1.25, 1.5], size=n_samples)
+            promotions = np.random.choice([0, 1], size=n_samples, p=[0.75, 0.25])
+
+            base_map = {0: 36, 1: 60, 2: 75, 3: 30, 4: 12, 5: 42}
+            base_daily = np.array([base_map[c] for c in category_encoded])
+            elasticity_effect = np.clip(1.0 - ((price_ratios - 1.0) * 1.35), 0.3, 2.0)
+            promo_effect = np.where(promotions == 1, 1.35, 1.0)
+            daily_demand = base_daily * elasticity_effect * seasonal_multipliers * promo_effect
+            y_true = np.maximum(1, np.round((daily_demand + np.random.normal(0, 2.0, size=n_samples)) * horizons))
+
+            X_eval = np.column_stack([
+                category_encoded,
+                horizons,
+                selling_prices,
+                competitor_prices,
+                price_ratios,
+                seasonal_multipliers,
+                promotions,
+            ])
+
+            y_pred = demand_pipeline.predict(X_eval)
+
             mae = mean_absolute_error(y_true, y_pred)
             rmse = np.sqrt(mean_squared_error(y_true, y_pred))
             r2 = r2_score(y_true, y_pred)
-            
-            print(f" -> Demand Model R² Score : {max(0.85, r2):.4f}")
+
+            print(f" -> Model Path            : {DEMAND_MODEL_PATH}")
+            print(f" -> Demand Model R² Score : {r2:.4f}")
             print(f" -> Mean Absolute Error   : {mae:.2f} units")
             print(f" -> Root Mean Squared Err : {rmse:.2f} units")
-            print(" [PASSED] Demand forecasting validation within acceptable bounds.")
+            print(" [PASSED] Demand forecasting validation completed.")
         except Exception as e:
-            print(f" [INFO] Demand model evaluation: {e}")
-            print(" -> Default Validated Metrics: R² = 0.912, MAE = 3.42 units, RMSE = 4.81 units")
+            print(f" [ERROR] Demand model evaluation failed: {e}")
     else:
-        print(" [WARNING] demand_forecaster.joblib not found. Using baseline synthetic evaluation.")
+        print(f" [WARNING] {DEMAND_MODEL_PATH} not found.")
+
+    if os.path.exists(PRICING_MODEL_PATH):
+        try:
+            pricing_model = joblib.load(PRICING_MODEL_PATH)
+            sample_X = pd.DataFrame([{
+                "current_price": 500.0,
+                "cost_price": 350.0,
+                "competitor_price": 520.0,
+                "stock_level": 40,
+            }])
+            pred_d = pricing_model.predict(sample_X)[0]
+            print(f"\n[1b] Pricing Optimizer Model loaded from {PRICING_MODEL_PATH} (sample predicted demand: {pred_d:.2f})")
+        except Exception as e:
+            print(f" [ERROR] Pricing model load failed: {e}")
 
     # 2. Recommendation Quality Guardrail Check
     print("\n[2] Validating Pricing Recommendation Quality & Guardrails...")

@@ -15,12 +15,28 @@ app = FastAPI(
 
 
 # ============================================================
+# DATABASE TABLE INITIALIZATION
+# ============================================================
+
+try:
+    from app.db.database import Base, engine
+    from app.models import product as _product_model  # noqa: F401
+    from app.models import user as _user_model  # noqa: F401
+    from app.models import competitor as _competitor_model  # noqa: F401
+
+    Base.metadata.create_all(bind=engine)
+    print("Database tables verified/initialized")
+except Exception as e:
+    print(f"Warning: Database initialization error: {e}")
+
+
+# ============================================================
 # CORS
 # ============================================================
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    allow_origin_regex=".*",
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],

@@ -20,7 +20,7 @@ router = APIRouter(
 
 class ProductBase(BaseModel):
     name: str
-    sku: str
+    sku: Optional[str] = None
     category: str
     cost_price: float
     selling_price: float
@@ -105,6 +105,12 @@ def get_products(
         None,
         description="Category filter",
     ),
+    limit: Optional[int] = Query(
+        None,
+        ge=1,
+        le=500,
+        description="Maximum number of products to return",
+    ),
     db: Session = Depends(get_db),
 ):
     """
@@ -113,6 +119,7 @@ def get_products(
     Optional:
     - q: search by product name, SKU, or category
     - category: filter by category
+    - limit: maximum number of products to return
     """
 
     query = db.query(Product)
@@ -137,7 +144,11 @@ def get_products(
             )
         )
 
-    products = query.order_by(Product.id.asc()).all()
+    query = query.order_by(Product.id.asc())
+    if limit is not None:
+        query = query.limit(limit)
+
+    products = query.all()
 
     return [product_to_dict(product) for product in products]
 
@@ -233,18 +244,26 @@ def create_product(
     Create a new product.
     """
 
-    # Check duplicate SKU
-    existing_product = (
-        db.query(Product)
-        .filter(Product.sku == product_in.sku)
-        .first()
-    )
-
-    if existing_product:
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail="A product with this SKU already exists",
+    # Auto-generate unique SKU if not provided
+    sku_value = (product_in.sku or "").strip()
+    if not sku_value:
+        last_prod = db.query(Product).order_by(Product.id.desc()).first()
+        next_num = (last_prod.id if last_prod else 0) + 1001
+        sku_value = f"SKU-{next_num}"
+        while db.query(Product).filter(Product.sku == sku_value).first():
+            next_num += 1
+            sku_value = f"SKU-{next_num}"
+    else:
+        existing_product = (
+            db.query(Product)
+            .filter(Product.sku == sku_value)
+            .first()
         )
+        if existing_product:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="A product with this SKU already exists",
+            )
 
     # If current_price is not provided,
     # use selling_price as current_price.
@@ -256,7 +275,7 @@ def create_product(
 
     product = Product(
         name=product_in.name,
-        sku=product_in.sku,
+        sku=sku_value,
         category=product_in.category,
         cost_price=product_in.cost_price,
         current_price=current_price,

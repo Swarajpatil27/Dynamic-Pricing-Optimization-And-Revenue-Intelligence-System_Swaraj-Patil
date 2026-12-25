@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useState, useEffect } from "react";
+import Link from "next/link";
 import {
   Search,
   Plus,
@@ -12,6 +13,7 @@ import {
   X,
   TrendingUp,
 } from "lucide-react";
+import { API_BASE_URL } from "@/lib/api";
 
 interface Product {
   id: number;
@@ -286,9 +288,7 @@ export default function ProductsCatalogPage() {
     setLoading(true);
 
     try {
-      const res = await fetch(
-        "http://localhost:8000/api/v1/products"
-      );
+      const res = await fetch(`${API_BASE_URL}/products`);
 
       if (res.ok) {
         const data = await res.json();
@@ -454,7 +454,7 @@ export default function ProductsCatalogPage() {
 
       try {
         const res = await fetch(
-          "http://localhost:8000/api/v1/products",
+          `${API_BASE_URL}/products`,
           {
             method: "POST",
             headers: {
@@ -531,7 +531,7 @@ export default function ProductsCatalogPage() {
 
       try {
         const res = await fetch(
-          `http://localhost:8000/api/v1/products/${currentProduct.id}`,
+          `${API_BASE_URL}/products/${currentProduct.id}`,
           {
             method: "PUT",
             headers: {
@@ -591,7 +591,7 @@ export default function ProductsCatalogPage() {
 
     try {
       const res = await fetch(
-        `http://localhost:8000/api/v1/products/${id}`,
+        `${API_BASE_URL}/products/${id}`,
         {
           method: "DELETE",
         }
@@ -820,10 +820,19 @@ export default function ProductsCatalogPage() {
                 ourPrice * 1.02
             );
 
-            const optPrice = Number(
-              (
-                ourPrice * 0.96
-              ).toFixed(2)
+            const costPrice = Number(
+              prod.cost_price ||
+                ourPrice * 0.7
+            );
+
+            const marginPct =
+              ourPrice > 0
+                ? (((ourPrice - costPrice) / ourPrice) * 100).toFixed(1)
+                : "0.0";
+
+            const isCompetitive = ourPrice <= compPrice;
+            const targetPrice = Number(
+              Math.max(costPrice * 1.08, compPrice * 0.99).toFixed(2)
             );
 
             const categoryBadge =
@@ -877,11 +886,11 @@ export default function ProductsCatalogPage() {
 
                     <div>
                       <span className="text-slate-400 block text-[9px] uppercase font-bold">
-                        OPTIMAL PRICE
+                        TARGET PRICE
                       </span>
 
                       <span className="font-extrabold text-emerald-600 mt-0.5 block">
-                        ${optPrice.toFixed(2)}
+                        ${targetPrice.toFixed(2)}
                       </span>
                     </div>
                   </div>
@@ -893,46 +902,58 @@ export default function ProductsCatalogPage() {
                     </span>
 
                     <span>
-                      Stock: {prod.stock_level}
+                      Margin: {marginPct}%
                     </span>
                   </div>
 
-                  {/* Demand Badge */}
-                  <div className="mt-2.5 bg-emerald-50 text-emerald-700 py-1 px-2 rounded-lg text-[10px] font-semibold flex items-center justify-center gap-1 border border-emerald-100">
+                  {/* Competitive Badge */}
+                  <div
+                    className={`mt-2.5 py-1 px-2 rounded-lg text-[10px] font-semibold flex items-center justify-center gap-1 border ${
+                      isCompetitive
+                        ? "bg-emerald-50 text-emerald-700 border-emerald-100"
+                        : "bg-amber-50 text-amber-700 border-amber-100"
+                    }`}
+                  >
                     <TrendingUp className="w-3 h-3" />
-
-                    Increasing Demand
+                    {isCompetitive ? "Competitive Position" : "Above Benchmark"} • Stock: {prod.stock_level}
                   </div>
                 </div>
 
-                {/* Edit & Delete */}
-                <div className="flex justify-end gap-3 pt-3 mt-3 border-t border-slate-100 text-xs font-semibold">
-                  <button
-                    onClick={() =>
-                      handleOpenEditModal(
-                        prod
-                      )
-                    }
-                    className="text-slate-500 hover:text-blue-600 transition flex items-center gap-1 text-[11px]"
+                {/* Actions */}
+                <div className="flex justify-between items-center pt-3 mt-3 border-t border-slate-100 text-xs font-semibold">
+                  <Link
+                    href={`/dashboard/pricing-prediction?product=${encodeURIComponent(prod.name)}`}
+                    className="text-blue-600 hover:text-blue-700 transition text-[11px] font-bold"
                   >
-                    <Edit2 className="w-3 h-3" />
+                    Live Predict →
+                  </Link>
 
-                    Edit
-                  </button>
+                  <div className="flex items-center gap-3">
+                    <button
+                      onClick={() =>
+                        handleOpenEditModal(
+                          prod
+                        )
+                      }
+                      className="text-slate-500 hover:text-blue-600 transition flex items-center gap-1 text-[11px] cursor-pointer"
+                    >
+                      <Edit2 className="w-3 h-3" />
+                      Edit
+                    </button>
 
-                  <button
-                    onClick={() =>
-                      handleDeleteProduct(
-                        prod.id,
-                        prod.name
-                      )
-                    }
-                    className="text-slate-500 hover:text-rose-600 transition flex items-center gap-1 text-[11px]"
-                  >
-                    <Trash2 className="w-3 h-3" />
-
-                    Delete
-                  </button>
+                    <button
+                      onClick={() =>
+                        handleDeleteProduct(
+                          prod.id,
+                          prod.name
+                        )
+                      }
+                      className="text-slate-500 hover:text-rose-600 transition flex items-center gap-1 text-[11px] cursor-pointer"
+                    >
+                      <Trash2 className="w-3 h-3" />
+                      Delete
+                    </button>
+                  </div>
                 </div>
               </div>
             );

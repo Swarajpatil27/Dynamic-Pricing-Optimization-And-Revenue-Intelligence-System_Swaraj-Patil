@@ -14,6 +14,7 @@ import {
   Legend,
   ResponsiveContainer,
 } from "recharts";
+import { API_BASE_URL } from "@/lib/api";
 
 const DEFAULT_PRODUCTS = [
   { id: 1, name: "Apple MacBook Pro 14 inch Space Grey", category: "Electronics", our_price: 1999.99, cost_price: 1399.99, competitor_price: 2046.89, stock_level: 24 },
@@ -40,7 +41,7 @@ export default function PricingAnalyticsDashboard() {
 
   // 1. Fetch full product catalog for the SKU dropdown independently
   useEffect(() => {
-    fetch("http://localhost:8000/api/v1/products?limit=250")
+    fetch(`${API_BASE_URL}/products?limit=250`)
       .then((res) => res.json())
       .then((prods) => {
         const list = Array.isArray(prods) ? prods : prods.products || [];
@@ -93,7 +94,7 @@ export default function PricingAnalyticsDashboard() {
         ...(startDate ? { start_date: startDate } : {}),
         ...(endDate ? { end_date: endDate } : {}),
       });
-      const res = await fetch(`http://localhost:8000/api/v1/profitability/metrics?${q.toString()}`);
+      const res = await fetch(`${API_BASE_URL}/profitability/metrics?${q.toString()}`);
       if (res.ok) {
         const json = await res.json();
         if (json && json.catalog_matrix && json.catalog_matrix.length > 0) {
@@ -161,7 +162,7 @@ export default function PricingAnalyticsDashboard() {
 
   useEffect(() => {
     fetchMetrics();
-  }, [selectedSku, startDate, endDate, productList]);
+  }, [selectedSku, startDate, endDate]);
 
   const formatCurrency = (num: number) => {
     return `$${Number(num || 0).toLocaleString("en-US", {
@@ -193,16 +194,7 @@ export default function PricingAnalyticsDashboard() {
     document.body.removeChild(link);
   };
 
-  const historicalTrendsData = [
-    { month: "Jan", revenue: 980000, profit: 294000 },
-    { month: "Feb", revenue: 1120000, profit: 347000 },
-    { month: "Mar", revenue: 1250000, profit: 387000 },
-    { month: "Apr", revenue: 1190000, profit: 357000 },
-    { month: "May", revenue: 1420000, profit: 440000 },
-    { month: "Jun", revenue: 1580000, profit: 490000 },
-    { month: "Jul", revenue: 1710000, profit: 530000 },
-    { month: "Aug", revenue: 1629615, profit: 488891 },
-  ];
+  const historicalTrendsData = data?.historical_trend || [];
 
   return (
     <div className="w-full space-y-6">

@@ -9,6 +9,7 @@ import {
   CheckCircle2,
   AlertTriangle,
   X,
+  ExternalLink,
 } from "lucide-react";
 import {
   BarChart,
@@ -22,6 +23,7 @@ import {
   Legend,
   ResponsiveContainer,
 } from "recharts";
+import { API_BASE_URL } from "@/lib/api";
 
 interface Product {
   id: number | string;
@@ -48,9 +50,18 @@ export default function CompetitorsPage() {
 
   // Report State
   const [report, setReport] = useState<any>(null);
+  const [autoRefresh, setAutoRefresh] = useState<boolean>(false);
 
   useEffect(() => {
-    fetch("http://localhost:8000/api/v1/products")
+    if (!autoRefresh) return;
+    const timer = setInterval(() => {
+      runLiveScan(productName, ourPrice, costPrice, true);
+    }, 60000);
+    return () => clearInterval(timer);
+  }, [autoRefresh, productName, ourPrice, costPrice]);
+
+  useEffect(() => {
+    fetch(`${API_BASE_URL}/products`)
       .then((res) => res.json())
       .then((data) => {
         const list = Array.isArray(data) ? data : data.products || [];
@@ -84,10 +95,15 @@ export default function CompetitorsPage() {
     setOurPrice(sPrice);
     setCostPrice(cPrice);
     setIsDropdownOpen(false);
-    runLiveScan(prod.name, sPrice, cPrice);
+    runLiveScan(prod.name, sPrice, cPrice, false);
   };
 
-  const runLiveScan = async (name = productName, ourP = ourPrice, costP = costPrice) => {
+  const runLiveScan = async (
+    name = productName,
+    ourP = ourPrice,
+    costP = costPrice,
+    forceRefresh = false
+  ) => {
     setLoading(true);
 
     try {
@@ -95,8 +111,9 @@ export default function CompetitorsPage() {
         product_name: name,
         our_price: ourP.toString(),
         cost_price: costP.toString(),
+        force_refresh: forceRefresh ? "true" : "false",
       });
-      const res = await fetch(`http://localhost:8000/api/v1/competitors/comparison-report?${q.toString()}`);
+      const res = await fetch(`${API_BASE_URL}/competitors/comparison-report?${q.toString()}`);
       if (res.ok) {
         const data = await res.json();
         setReport(data);
@@ -124,16 +141,17 @@ export default function CompetitorsPage() {
     ];
 
     const lineData = [
-      { date: "Day -5", OurPrice: ourP, Amazon: pAmazon * 1.02, Walmart: pWalmart * 1.01 },
-      { date: "Day -4", OurPrice: ourP, Amazon: pAmazon * 1.01, Walmart: pWalmart * 1.00 },
-      { date: "Day -3", OurPrice: ourP, Amazon: pAmazon * 1.00, Walmart: pWalmart * 0.99 },
-      { date: "Day -2", OurPrice: ourP, Amazon: pAmazon * 0.99, Walmart: pWalmart * 1.02 },
-      { date: "Day -1", OurPrice: ourP, Amazon: pAmazon * 0.98, Walmart: pWalmart * 1.03 },
-      { date: "Today", OurPrice: ourP, Amazon: pAmazon, Walmart: pWalmart },
+      { date: "T-5", OurPrice: ourP, Amazon: pAmazon * 1.02, Walmart: pWalmart * 1.01 },
+      { date: "T-4", OurPrice: ourP, Amazon: pAmazon * 1.01, Walmart: pWalmart * 1.00 },
+      { date: "T-3", OurPrice: ourP, Amazon: pAmazon * 1.00, Walmart: pWalmart * 0.99 },
+      { date: "T-2", OurPrice: ourP, Amazon: pAmazon * 0.99, Walmart: pWalmart * 1.02 },
+      { date: "T-1", OurPrice: ourP, Amazon: pAmazon * 0.98, Walmart: pWalmart * 1.03 },
+      { date: "Now", OurPrice: ourP, Amazon: pAmazon, Walmart: pWalmart },
     ];
 
     setReport({
-      report_id: "INTEL-19784",
+      report_id: "OFFLINE-EST",
+      data_source: "estimated",
       product_name: name,
       our_price: ourP,
       cost_price: costP,
@@ -142,6 +160,7 @@ export default function CompetitorsPage() {
       summary: {
         lowest_competitor_price: lowestComp,
         average_competitor_price: avgComp,
+        median_competitor_price: avgComp,
         undercutting_count: undercuts,
       },
       comparison_table: [
@@ -168,15 +187,53 @@ export default function CompetitorsPage() {
           <h1 className="text-2xl font-bold tracking-tight text-slate-900">
             Competitor Monitoring & Price Comparison
           </h1>
+          {report?.data_source && (
+            <div className="flex items-center gap-2 mt-1.5 flex-wrap">
+              <span className={`text-[10px] font-bold px-2.5 py-0.5 rounded-full border ${
+                report.data_source === "serpapi_live"
+                  ? "bg-emerald-50 text-emerald-700 border-emerald-200"
+                  : report.data_source === "web_scrape"
+                  ? "bg-blue-50 text-blue-700 border-blue-200"
+                  : "bg-amber-50 text-amber-700 border-amber-200"
+              }`}>
+                {report.data_source === "serpapi_live"
+                  ? "LIVE: Google Shopping (SerpApi)"
+                  : report.data_source === "web_scrape"
+                  ? "LIVE: Web Search Scrape"
+                  : "Estimated Market Fallback"}
+              </span>
+              {report.has_real_history && (
+                <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-indigo-50 text-indigo-700 border border-indigo-200">
+                  Real History Active
+                </span>
+              )}
+              {report.generated_at && (
+                <span className="text-[11px] text-slate-400">
+                  Checked: {report.generated_at} {report.cache_hit ? "(Cached)" : "(Fresh)"}
+                </span>
+              )}
+            </div>
+          )}
         </div>
-        <button
-          onClick={() => runLiveScan()}
-          disabled={loading}
-          className="flex items-center gap-1.5 bg-blue-600 hover:bg-blue-700 text-white px-4 py-2 rounded-xl text-xs font-semibold shadow-sm transition disabled:opacity-50"
-        >
-          <RefreshCw className={`w-3.5 h-3.5 ${loading ? "animate-spin" : ""}`} />
-          {loading ? "Scanning..." : "Run Live Scan"}
-        </button>
+        <div className="flex items-center gap-2.5">
+          <label className="flex items-center gap-1.5 bg-white border border-slate-200 px-3 py-2 rounded-xl text-xs font-semibold text-slate-700 cursor-pointer shadow-sm">
+            <input
+              type="checkbox"
+              checked={autoRefresh}
+              onChange={(e) => setAutoRefresh(e.target.checked)}
+              className="w-3.5 h-3.5 accent-emerald-600 rounded"
+            />
+            Auto-Sync (60s)
+          </label>
+          <button
+            onClick={() => runLiveScan(productName, ourPrice, costPrice, true)}
+            disabled={loading}
+            className="flex items-center gap-1.5 bg-blue-600 hover:bg-blue-700 text-white px-4 py-2 rounded-xl text-xs font-semibold shadow-sm transition disabled:opacity-50 cursor-pointer"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${loading ? "animate-spin" : ""}`} />
+            {loading ? "Scanning Live..." : "Run Live Scan"}
+          </button>
+        </div>
       </div>
 
       {/* Input Controls Bar */}
@@ -287,6 +344,27 @@ export default function CompetitorsPage() {
         </div>
       )}
 
+      {/* Live Counter-Price Insight Strip */}
+      {report?.summary?.recommended_counter_price && (
+        <div className="bg-blue-50/80 border border-blue-200 rounded-2xl px-5 py-3.5 flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3 text-xs">
+          <div className="text-blue-900">
+            <span className="font-bold">Live Market Insight:</span>{" "}
+            Cheapest listing is{" "}
+            <strong>
+              {report.summary.cheapest_platform} (${Number(report.summary.lowest_competitor_price).toFixed(2)})
+            </strong>
+            . Our price is{" "}
+            <strong>
+              {Number(report.summary.gap_vs_median) >= 0 ? "+" : "-"}${Math.abs(Number(report.summary.gap_vs_median)).toFixed(2)} ({report.summary.gap_pct_vs_median}%)
+            </strong>{" "}
+            vs market median (${Number(report.summary.median_competitor_price).toFixed(2)}).
+          </div>
+          <div className="bg-white border border-blue-200 rounded-xl px-3.5 py-1.5 font-bold text-blue-800 whitespace-nowrap">
+            Margin-Safe Counter Price: ${Number(report.summary.recommended_counter_price).toFixed(2)}
+          </div>
+        </div>
+      )}
+
       {/* Cross-Platform Comparison Table */}
       {report && (
         <div className="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
@@ -312,7 +390,22 @@ export default function CompetitorsPage() {
               <tbody className="divide-y divide-slate-100 font-medium text-slate-700">
                 {report.comparison_table?.map((row: any, idx: number) => (
                   <tr key={idx} className="hover:bg-slate-50/60 transition">
-                    <td className="px-6 py-3.5 font-semibold text-slate-900">{row.platform}</td>
+                    <td className="px-6 py-3.5 font-semibold text-slate-900">
+                      <div className="flex items-center gap-1.5">
+                        <span>{row.platform}</span>
+                        {row.product_url && (
+                          <a
+                            href={row.product_url}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="text-blue-500 hover:text-blue-700"
+                            title="View live listing"
+                          >
+                            <ExternalLink className="w-3 h-3" />
+                          </a>
+                        )}
+                      </div>
+                    </td>
                     <td className="px-6 py-3.5 font-bold text-slate-900">${Number(row.competitor_price).toFixed(2)}</td>
                     <td className="px-6 py-3.5">${Number(row.our_price).toFixed(2)}</td>
                     <td className={`px-6 py-3.5 font-semibold ${row.price_difference < 0 ? "text-rose-600" : "text-emerald-600"}`}>
@@ -377,8 +470,8 @@ export default function CompetitorsPage() {
                   <Tooltip formatter={(v: any) => [`$${v}`, ""]} />
                   <Legend iconType="circle" wrapperStyle={{ fontSize: "11px", paddingTop: "4px" }} />
                   <Line type="monotone" dataKey="OurPrice" stroke="#2563eb" strokeWidth={2.5} dot={{ r: 3 }} name="Our Price" />
-                  <Line type="monotone" dataKey="Amazon" stroke="#f59e0b" strokeWidth={1.8} dot={{ r: 2 }} name="Amazon" />
-                  <Line type="monotone" dataKey="Walmart" stroke="#0ea5e9" strokeWidth={1.8} dot={{ r: 2 }} name="Walmart" />
+                  <Line type="monotone" dataKey="Amazon" stroke="#f59e0b" strokeWidth={1.8} dot={{ r: 2 }} name={report.trend_labels?.series_1 || "Market Leader"} />
+                  <Line type="monotone" dataKey="Walmart" stroke="#0ea5e9" strokeWidth={1.8} dot={{ r: 2 }} name={report.trend_labels?.series_2 || "Competitor #2"} />
                 </LineChart>
               </ResponsiveContainer>
             </div>
